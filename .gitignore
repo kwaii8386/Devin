@@ -1,0 +1,35 @@
+# Python
+__pycache__/
+*.py[cod]
+*.pyo
+*.pyd
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Virtual environments
+crewai-env/
+.venv/
+venv/
+
+# Agent runtime data
+workspace/
+.agent_history/
+.deps_installed
+
+# Logs and local files
+*.log
+.env
+
+# Node / .NET build artifacts (for generated projects)
+node_modules/
+.next/
+dist/
+bin/
+obj/
+
+# OS/editor
+.DS_Store
+Thumbs.db
+.vscode/
