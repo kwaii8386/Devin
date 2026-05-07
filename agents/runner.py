@@ -31,6 +31,7 @@ class RunnerAgent:
 
         run_mode = plan.get("run_mode", "oneshot")
         command = list(plan.get("run_command", []))
+        run_args = plan.get("run_args", [])
         if not command:
             return {
                 "error": True,
@@ -42,6 +43,9 @@ class RunnerAgent:
 
         if command[0] == "python":
             command[0] = sys.executable
+
+        if run_args:
+            command.extend([str(arg) for arg in run_args])
 
         if run_mode == "server":
             return self._run_server(command, project_root)

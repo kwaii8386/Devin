@@ -31,6 +31,7 @@ class Plan:
     use_scaffold: bool = False
     install_commands: List[List[str]] = field(default_factory=list)
     build_commands: List[List[str]] = field(default_factory=list)
+    run_args: List[str] = field(default_factory=list)
     ignore_install_errors: bool = False
     memory_context: str = ""
     memory_ids: List[str] = field(default_factory=list)
@@ -53,6 +54,7 @@ class Plan:
             "use_scaffold": self.use_scaffold,
             "install_commands": self.install_commands,
             "build_commands": self.build_commands,
+            "run_args": self.run_args,
             "ignore_install_errors": self.ignore_install_errors,
             "memory_context": self.memory_context,
             "memory_ids": self.memory_ids,

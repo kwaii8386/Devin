@@ -78,6 +78,9 @@ class PlannerAgent:
                 memory_context,
                 memory_ids,
             )
+            run_args = self._extract_run_args(llm_plan)
+            if run_args:
+                plan.run_args = run_args
             if llm_response:
                 plan.response = llm_response
             plan.intent = "run"
@@ -246,10 +249,12 @@ class PlannerAgent:
             memory_text = f"\nRelated history:\n{memory_context}\n"
         prompt = (
             "Return JSON only. Keys: intent, response, project_type, project_name, use_scaffold, "
-            "target_project. intent must be one of: chat, build, run, clarify. "
+            "target_project, run_args. intent must be one of: chat, build, run, clarify. "
             "Use intent=build when the user asks to write/build/create/implement a program, app, "
             "script, API, or game (including: viet, tao, xay dung, lap trinh, chuong trinh). "
             "If intent=run, set target_project to the project name mentioned by the user. "
+            "If the user provides a path, extract just the last folder name. "
+            "If intent=run and the user provides parameters, put them in run_args as strings. "
             "If user greets or asks what you can do, intent=chat. "
             "If unclear, intent=clarify and ask for the missing info in response. "
             "Response must be non-empty. "
@@ -284,8 +289,19 @@ class PlannerAgent:
             return ""
         raw = llm_plan.get("target_project") or llm_plan.get("project_name")
         if isinstance(raw, str) and raw.strip():
-            return self._slugify(raw)
+            text = raw.strip()
+            if "/" in text or "\\" in text:
+                text = os.path.basename(text.replace("\\", "/"))
+            return self._slugify(text)
         return ""
+
+    def _extract_run_args(self, llm_plan: Optional[Dict[str, object]]) -> List[str]:
+        if not llm_plan:
+            return []
+        value = llm_plan.get("run_args")
+        if isinstance(value, list):
+            return [str(item) for item in value if str(item).strip()]
+        return []
 
     def _default_help_response(self) -> str:
         return "Toi co the tao project (vd: build a todo app) hoac chay project (run project <name>)."

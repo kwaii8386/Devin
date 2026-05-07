@@ -94,6 +94,8 @@ class SpecAgent:
             "project_type": project_type,
         }
 
+        spec_out["dependencies"] = self._filter_dependencies(spec_out.get("dependencies", []))
+
         if engine in ("ursina", "pygame"):
             spec_out["project_type"] = "python_game"
             spec_out["file_structure"] = self._game_structure(spec_out["file_structure"])
@@ -177,11 +179,50 @@ class SpecAgent:
             "fps": "fps optimization",
         }
         lowered = request.lower()
+        tokens = re.findall(r"[a-z0-9]+", lowered)
+        token_set = set(tokens)
+        token_only = {
+            "api",
+            "cli",
+            "web",
+            "auth",
+            "cache",
+            "test",
+            "deploy",
+            "ai",
+            "save",
+            "load",
+            "day",
+            "night",
+            "physics",
+        }
         features = []
         for key, label in keywords.items():
-            if key in lowered and label not in features:
-                features.append(label)
+            if key in token_only:
+                if key in token_set and label not in features:
+                    features.append(label)
+            else:
+                if key in lowered and label not in features:
+                    features.append(label)
         return features
+
+    def _filter_dependencies(self, deps: List[str]) -> List[str]:
+        cleaned: List[str] = []
+        for dep in deps:
+            if not isinstance(dep, str):
+                continue
+            value = dep.strip()
+            if not value:
+                continue
+            lowered = value.lower()
+            if "standard library" in lowered:
+                continue
+            if "(" in value or ")" in value:
+                continue
+            if " " in value:
+                continue
+            cleaned.append(value)
+        return cleaned
 
     def _default_questions(self) -> List[str]:
         return [
