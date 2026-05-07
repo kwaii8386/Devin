@@ -108,6 +108,12 @@ def _print_result(result: dict) -> None:
         else:
             print(payload.get("stdout"))
         return
+    trace = result.get("trace") or []
+    if trace:
+        for item in trace:
+            stage = item.get("stage", "Step")
+            detail = item.get("detail", "")
+            print(f"{stage}: {detail}")
     print(result)
 
 
