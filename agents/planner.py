@@ -27,11 +27,15 @@ class PlannerAgent:
         self.history_root = history_root
         self.memory_top_k = memory_top_k
 
-    def run(self, user_input: str) -> Dict[str, object]:
+    def run(self, user_input: str, conversation_context: str = "") -> Dict[str, object]:
         text = user_input.lower()
         text_norm = self._normalize_text(text)
         memory_context, memory_ids = self._memory_context(user_input)
-        llm_plan = self._plan_with_llm(user_input, memory_context) if self.use_llm else None
+        llm_plan = (
+            self._plan_with_llm(user_input, memory_context, conversation_context)
+            if self.use_llm
+            else None
+        )
         intent = self._extract_llm_intent(llm_plan)
         llm_response = self._extract_llm_response(llm_plan)
         llm_unavailable = self.use_llm and not llm_plan
@@ -243,10 +247,14 @@ class PlannerAgent:
         self,
         user_input: str,
         memory_context: str,
+        conversation_context: str,
     ) -> Optional[Dict[str, object]]:
         memory_text = ""
         if memory_context:
             memory_text = f"\nRelated history:\n{memory_context}\n"
+        conversation_text = ""
+        if conversation_context.strip():
+            conversation_text = f"\nRecent conversation context:\n{conversation_context}\n"
         prompt = (
             "Return JSON only. Keys: intent, response, project_type, project_name, use_scaffold, "
             "target_project, run_args. intent must be one of: chat, build, run, clarify. "
@@ -257,11 +265,14 @@ class PlannerAgent:
             "If intent=run and the user provides parameters, put them in run_args as strings. "
             "If user greets or asks what you can do, intent=chat. "
             "If unclear, intent=clarify and ask for the missing info in response. "
+            "If the user uses references like 'project tren', 'noi tren', 'do', 'nó', "
+            "resolve them from the recent conversation context before asking clarification. "
             "Response must be non-empty. "
             "Allowed project_type: python_cli, python_game, fastapi_api, fastapi_react, nextjs_app, "
             "dotnet_console, dotnet_webapi. use_scaffold must be one of: on, off, auto. "
             f"User request: {user_input}"
             f"{memory_text}"
+            f"{conversation_text}"
         )
         response = call_ollama(prompt, model=self.llm_model, host=self.llm_host)
         return load_json_from_text(response)

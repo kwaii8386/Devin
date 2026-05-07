@@ -23,6 +23,7 @@ class Orchestrator:
         self.response_prefix = response_prefix
         self._last_response = ""
         self._current_prefix = response_prefix
+        self._conversation: List[Dict[str, str]] = []
 
     def run(self, user_input: str, resumed_from: Optional[str] = None) -> Dict[str, Any]:
         self._last_response = ""
@@ -33,7 +34,9 @@ class Orchestrator:
                 "detail": f"Received request: {user_input.strip()[:200]}",
             }
         )
-        plan = self.agents["planner"].run(user_input)
+        self._conversation.append({"role": "user", "content": user_input})
+        conversation_context = self._build_conversation_context()
+        plan = self.agents["planner"].run(user_input, conversation_context=conversation_context)
         trace.append(
             {
                 "stage": "Plan",
@@ -57,6 +60,7 @@ class Orchestrator:
                     "questions": spec.get("questions", []),
                 }
                 self._record_history(plan, result, resumed_from, 0)
+                self._remember_assistant(plan.get("response", ""))
                 return {
                     "plan": plan,
                     "result": result,
@@ -74,6 +78,7 @@ class Orchestrator:
                 "skipped": True,
             }
             self._record_history(plan, result, resumed_from, 0)
+            self._remember_assistant(plan.get("response", ""))
             return {
                 "plan": plan,
                 "result": result,
@@ -87,6 +92,7 @@ class Orchestrator:
                 "stderr": plan.get("run_error"),
             }
             self._record_history(plan, result, resumed_from, 0)
+            self._remember_assistant(plan.get("run_error", ""))
             return {
                 "plan": plan,
                 "result": result,
@@ -101,8 +107,31 @@ class Orchestrator:
             }
         )
         output = self._execute_plan(plan, rebuild=rebuild, resumed_from=resumed_from)
+        final_result = output.get("result", {})
+        self._remember_assistant(str(final_result.get("stdout", "")).strip() or str(final_result.get("stderr", "")).strip())
         output["trace"] = trace + self._build_reflection(output)
         return output
+
+    def _build_conversation_context(self, max_turns: int = 6) -> str:
+        if not self._conversation:
+            return ""
+        recent = self._conversation[-max_turns:]
+        lines = []
+        for item in recent:
+            role = item.get("role", "user")
+            content = (item.get("content") or "").strip()
+            if not content:
+                continue
+            lines.append(f"{role}: {content}")
+        return "\n".join(lines)
+
+    def _remember_assistant(self, message: str) -> None:
+        text = (message or "").strip()
+        if not text:
+            return
+        self._conversation.append({"role": "assistant", "content": text})
+        if len(self._conversation) > 20:
+            self._conversation = self._conversation[-20:]
 
     def run_from_plan(
         self,
