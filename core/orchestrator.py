@@ -26,7 +26,20 @@ class Orchestrator:
 
     def run(self, user_input: str, resumed_from: Optional[str] = None) -> Dict[str, Any]:
         self._last_response = ""
+        trace: List[Dict[str, str]] = []
+        trace.append(
+            {
+                "stage": "Observe",
+                "detail": f"Received request: {user_input.strip()[:200]}",
+            }
+        )
         plan = self.agents["planner"].run(user_input)
+        trace.append(
+            {
+                "stage": "Plan",
+                "detail": f"Planned intent={plan.get('intent', '')}, project={plan.get('project_name', '')}",
+            }
+        )
         spec = self._maybe_build_spec(plan)
         if spec:
             plan["spec"] = spec
@@ -48,6 +61,7 @@ class Orchestrator:
                     "plan": plan,
                     "result": result,
                     "self_heal_attempts": 0,
+                    "trace": trace,
                 }
         self._set_prefix(plan)
         if plan.get("intent") != "chat":
@@ -64,6 +78,7 @@ class Orchestrator:
                 "plan": plan,
                 "result": result,
                 "self_heal_attempts": 0,
+                "trace": trace,
             }
         if plan.get("run_error"):
             result = {
@@ -76,9 +91,18 @@ class Orchestrator:
                 "plan": plan,
                 "result": result,
                 "self_heal_attempts": 0,
+                "trace": trace,
             }
         rebuild = not bool(plan.get("use_existing"))
-        return self._execute_plan(plan, rebuild=rebuild, resumed_from=resumed_from)
+        trace.append(
+            {
+                "stage": "Act",
+                "detail": f"Execute plan with rebuild={rebuild}",
+            }
+        )
+        output = self._execute_plan(plan, rebuild=rebuild, resumed_from=resumed_from)
+        output["trace"] = trace + self._build_reflection(output)
+        return output
 
     def run_from_plan(
         self,
@@ -182,6 +206,29 @@ class Orchestrator:
             "result": result,
             "self_heal_attempts": loop_count,
         }
+
+    def _build_reflection(self, output: Dict[str, Any]) -> List[Dict[str, str]]:
+        result = output.get("result", {})
+        status = "success"
+        if result.get("error"):
+            status = "error"
+        elif result.get("skipped"):
+            status = "skipped"
+        evaluate = {
+            "stage": "Evaluate",
+            "detail": f"Execution status={status}, self_heal_attempts={output.get('self_heal_attempts', 0)}",
+        }
+        if status == "error":
+            reflect = {
+                "stage": "Reflect",
+                "detail": "Execution failed. Adjust strategy and rerun with debugger fixes.",
+            }
+        else:
+            reflect = {
+                "stage": "Reflect",
+                "detail": "Execution completed. Continue iteration only when a new request arrives.",
+            }
+        return [evaluate, reflect]
 
     def _normalize_build(self, build: Any) -> Dict[str, Any]:
         if isinstance(build, dict) and "files" in build:
