@@ -4,14 +4,80 @@ from tools.history_tool import append_history
 
 
 class Orchestrator:
-    def __init__(self, agents, auto_approve: bool = False, history_path: Optional[str] = None):
+    def __init__(
+        self,
+        agents,
+        auto_approve: bool = False,
+        history_path: Optional[str] = None,
+        history_max_entries: int = 200,
+        history_max_age_days: int = 90,
+        show_response: bool = True,
+        response_prefix: str = "auto",
+    ):
         self.agents = agents
         self.auto_approve = auto_approve
         self.history_path = history_path
+        self.history_max_entries = history_max_entries
+        self.history_max_age_days = history_max_age_days
+        self.show_response = show_response
+        self.response_prefix = response_prefix
+        self._last_response = ""
+        self._current_prefix = response_prefix
 
     def run(self, user_input: str, resumed_from: Optional[str] = None) -> Dict[str, Any]:
+        self._last_response = ""
         plan = self.agents["planner"].run(user_input)
-        return self._execute_plan(plan, rebuild=True, resumed_from=resumed_from)
+        self._set_prefix(plan)
+        spec = self._maybe_build_spec(plan)
+        if spec:
+            plan["spec"] = spec
+            if spec.get("response"):
+                plan["response"] = spec.get("response")
+            if spec.get("needs_clarification"):
+                plan["intent"] = "clarify"
+                result = {
+                    "error": False,
+                    "stdout": plan.get("response", ""),
+                    "stderr": "",
+                    "skipped": True,
+                    "needs_clarification": True,
+                    "questions": spec.get("questions", []),
+                }
+                self._record_history(plan, result, resumed_from, 0)
+                return {
+                    "plan": plan,
+                    "result": result,
+                    "self_heal_attempts": 0,
+                }
+        if plan.get("intent") != "chat":
+            self._emit_response(plan.get("response", ""))
+        if plan.get("intent") == "chat":
+            result = {
+                "error": False,
+                "stdout": plan.get("response", ""),
+                "stderr": "",
+                "skipped": True,
+            }
+            self._record_history(plan, result, resumed_from, 0)
+            return {
+                "plan": plan,
+                "result": result,
+                "self_heal_attempts": 0,
+            }
+        if plan.get("run_error"):
+            result = {
+                "error": True,
+                "stdout": "",
+                "stderr": plan.get("run_error"),
+            }
+            self._record_history(plan, result, resumed_from, 0)
+            return {
+                "plan": plan,
+                "result": result,
+                "self_heal_attempts": 0,
+            }
+        rebuild = not bool(plan.get("use_existing"))
+        return self._execute_plan(plan, rebuild=rebuild, resumed_from=resumed_from)
 
     def run_from_plan(
         self,
@@ -29,11 +95,18 @@ class Orchestrator:
     ) -> Dict[str, Any]:
         build = None
         if rebuild:
-            build = self.agents["builder"].run(plan)
+            spec = plan.get("spec")
+            if "spec" in self.agents and spec is not None:
+                build = self.agents["builder"].run(plan, spec)
+            else:
+                build = self.agents["builder"].run(plan)
             if isinstance(build, dict):
                 plan_updates = build.get("plan_updates") if "plan_updates" in build else None
                 if isinstance(plan_updates, dict):
                     plan.update(plan_updates)
+            self._set_prefix(plan)
+            if plan.get("intent") != "chat":
+                self._emit_response(plan.get("response", ""))
 
             normalized = self._normalize_build(build)
             if not self._confirm_write(plan, normalized):
@@ -64,6 +137,12 @@ class Orchestrator:
                     "result": result,
                     "self_heal_attempts": 0,
                 }
+
+            verifier = self.agents.get("verifier")
+            if verifier and isinstance(build, dict):
+                spec = plan.get("spec") if isinstance(plan.get("spec"), dict) else {}
+                verification = verifier.run(plan, spec, build)
+                plan["verification"] = verification
 
         if not self._confirm_run(plan, is_retry=False):
             result = {
@@ -113,6 +192,14 @@ class Orchestrator:
             "files": build if isinstance(build, dict) else {},
             "scaffold": [],
         }
+
+    def _maybe_build_spec(self, plan: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+        if plan.get("intent") == "chat" or plan.get("use_existing"):
+            return None
+        spec_agent = self.agents.get("spec")
+        if not spec_agent:
+            return None
+        return spec_agent.run(plan)
 
     def _confirm_write(self, plan: Dict[str, Any], normalized: Dict[str, Any]) -> bool:
         if self.auto_approve:
@@ -183,6 +270,41 @@ class Orchestrator:
             return False
         return answer in ("y", "yes")
 
+    def _emit_response(self, response: str) -> None:
+        if not self.show_response:
+            return
+        if not response:
+            return
+        response = response.strip()
+        if not response or response == self._last_response:
+            return
+        if self._current_prefix:
+            print(f"{self._current_prefix} {response}")
+        else:
+            print(response)
+        self._last_response = response
+
+    def _set_prefix(self, plan: Dict[str, Any]) -> None:
+        prefix = self.response_prefix
+        if prefix == "auto":
+            name = plan.get("project_name") or plan.get("project_type") or "Devin"
+            prefix = f"{name}:"
+        elif "{" in prefix:
+            prefix = self._format_prefix(prefix, plan)
+        self._current_prefix = prefix
+        plan["response_prefix"] = prefix
+
+    def _format_prefix(self, template: str, plan: Dict[str, Any]) -> str:
+        values = _SafeFormatDict(
+            project_name=plan.get("project_name", ""),
+            project_type=plan.get("project_type", ""),
+            intent=plan.get("intent", ""),
+        )
+        try:
+            return template.format_map(values)
+        except (KeyError, ValueError):
+            return template
+
     def _record_history(
         self,
         plan: Dict[str, Any],
@@ -203,4 +325,14 @@ class Orchestrator:
         }
         if resumed_from:
             entry["resumed_from"] = resumed_from
-        append_history(self.history_path, entry)
+        append_history(
+            self.history_path,
+            entry,
+            max_entries=self.history_max_entries,
+            max_age_days=self.history_max_age_days,
+        )
+
+
+class _SafeFormatDict(dict):
+    def __missing__(self, key):
+        return ""

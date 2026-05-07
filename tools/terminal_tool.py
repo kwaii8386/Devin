@@ -7,6 +7,7 @@ def run_command(
     cwd: Optional[str] = None,
     timeout: Optional[int] = None,
     shell: bool = False,
+    input_text: Optional[str] = None,
 ) -> Dict[str, object]:
     try:
         result = subprocess.run(
@@ -14,6 +15,7 @@ def run_command(
             cwd=cwd,
             timeout=timeout,
             shell=shell,
+            input=input_text,
             capture_output=True,
             text=True,
         )

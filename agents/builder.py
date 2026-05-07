@@ -1,3 +1,6 @@
+import json
+
+
 class BuilderAgent:
     def __init__(
         self,
@@ -9,9 +12,14 @@ class BuilderAgent:
         self.llm_model = llm_model
         self.llm_host = llm_host
 
-    def run(self, plan):
+    def run(self, plan, spec=None):
         project_type = plan.get("project_type", "python_cli")
         use_scaffold = bool(plan.get("use_scaffold", False))
+
+        if self.use_llm and spec is not None:
+            llm_result = self._build_with_llm(plan, spec)
+            if llm_result.get("files"):
+                return llm_result
 
         if project_type == "python_game":
             return self._wrap_files(self._build_game_project())
@@ -26,9 +34,6 @@ class BuilderAgent:
             return self._wrap_files(self._build_fastapi(serve_frontend=True))
         if project_type == "fastapi_api":
             return self._wrap_files(self._build_fastapi(serve_frontend=False))
-
-        if project_type == "custom" and self.use_llm:
-            return self._build_with_llm(plan)
 
         return self._wrap_files(self._build_cli())
 
@@ -522,22 +527,28 @@ class BuilderAgent:
         }
         return self._wrap_files(files)
 
-    def _build_with_llm(self, plan):
+    def _build_with_llm(self, plan, spec):
         from tools.llm_tool import call_ollama, load_json_from_text
 
         memory_context = plan.get("memory_context", "")
         memory_text = f"\nRelated history:\n{memory_context}\n" if memory_context else ""
+        spec_text = ""
+        if isinstance(spec, dict) and spec:
+            spec_text = f"\nSPEC JSON:\n{json.dumps(spec, ensure_ascii=True)}\n"
         prompt = (
-            "Return JSON only. Keys: files (object of path->content), "
+            "Return JSON only. Keys: response, files (object of path->content), "
             "run_command (array), run_mode (oneshot/server), install_commands (array of arrays). "
             f"User request: {plan.get('user_request', '')}"
             f"{memory_text}"
+            f"{spec_text}"
         )
         response = call_ollama(prompt, model=self.llm_model, host=self.llm_host)
         payload = load_json_from_text(response) or {}
         files = payload.get("files") if isinstance(payload.get("files"), dict) else {}
 
         plan_updates = {}
+        if isinstance(payload.get("response"), str):
+            plan_updates["response"] = payload.get("response").strip()
         if isinstance(payload.get("run_command"), list):
             plan_updates["run_command"] = payload["run_command"]
         if isinstance(payload.get("run_mode"), str):

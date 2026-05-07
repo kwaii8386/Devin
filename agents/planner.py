@@ -1,5 +1,6 @@
 import os
 import re
+import unicodedata
 from typing import Dict, List, Optional, Tuple
 
 from core.state import Plan
@@ -28,11 +29,32 @@ class PlannerAgent:
 
     def run(self, user_input: str) -> Dict[str, object]:
         text = user_input.lower()
+        text_norm = self._normalize_text(text)
         memory_context, memory_ids = self._memory_context(user_input)
+        run_request = self._detect_run_request(text_norm)
+        small_talk = self._detect_small_talk(text_norm)
         llm_plan = self._plan_with_llm(user_input, memory_context) if self.use_llm else None
+        llm_response = self._extract_llm_response(llm_plan)
 
-        project_type = self._pick_project_type(text, llm_plan)
-        project_name = self._pick_project_name(text, project_type, llm_plan)
+        if run_request:
+            plan = self._plan_existing_project(
+                run_request,
+                memory_context,
+                memory_ids,
+            )
+            return plan.to_dict()
+
+        if small_talk:
+            plan = self._plan_chat_response(
+                user_input,
+                small_talk,
+                memory_context,
+                memory_ids,
+            )
+            return plan.to_dict()
+
+        project_type = self._pick_project_type(text_norm, llm_plan)
+        project_name = self._pick_project_name(text_norm, project_type, llm_plan)
         project_root = os.path.join(self.workspace_root, project_name)
         project_root = self._ensure_unique_root(project_root)
         project_name = os.path.basename(project_root)
@@ -40,7 +62,7 @@ class PlannerAgent:
         run_command, run_mode, entrypoint = self._infer_run(project_type)
         dependencies = self._infer_dependencies(project_type)
         install_commands = self._infer_install_commands(project_type)
-        use_scaffold = self._infer_scaffold(text, project_type, llm_plan)
+        use_scaffold = self._infer_scaffold(text_norm, project_type, llm_plan)
 
         plan = Plan(
             user_request=user_input,
@@ -54,6 +76,10 @@ class PlannerAgent:
             ignore_install_errors=(project_type == "python_game"),
             memory_context=memory_context,
             memory_ids=memory_ids,
+            use_existing=False,
+            run_error="",
+            intent="build",
+            response=llm_response,
             dependencies=dependencies,
             entrypoint=entrypoint,
             description=self._describe(project_type),
@@ -213,7 +239,7 @@ class PlannerAgent:
         if memory_context:
             memory_text = f"\nRelated history:\n{memory_context}\n"
         prompt = (
-            "Return JSON only. Keys: project_type, project_name, use_scaffold. "
+            "Return JSON only. Keys: project_type, project_name, use_scaffold, response. "
             "Allowed project_type: python_cli, python_game, fastapi_api, fastapi_react, nextjs_app, "
             "dotnet_console, dotnet_webapi. "
             "use_scaffold must be one of: on, off, auto. "
@@ -222,6 +248,206 @@ class PlannerAgent:
         )
         response = call_ollama(prompt, model=self.llm_model, host=self.llm_host)
         return load_json_from_text(response)
+
+    def _extract_llm_response(self, llm_plan: Optional[Dict[str, object]]) -> str:
+        if not llm_plan:
+            return ""
+        value = llm_plan.get("response")
+        if isinstance(value, str):
+            return value.strip()
+        return ""
+
+    def _detect_run_request(self, text: str) -> Optional[str]:
+        patterns = [
+            r"\brun\s+(?:project|app)\s+([a-z0-9_-]+)",
+            r"\bchay\s+(?:project|du\s*an|app)\s+([a-z0-9_-]+)",
+        ]
+        for pattern in patterns:
+            match = re.search(pattern, text)
+            if match:
+                return match.group(1)
+        return None
+
+    def _detect_small_talk(self, text: str) -> Optional[str]:
+        tokens = re.findall(r"[a-z0-9]+", text)
+        if not tokens:
+            return None
+
+        greetings = {
+            "hello",
+            "hi",
+            "hey",
+            "yo",
+            "sup",
+            "xin",
+            "chao",
+            "hola",
+            "bonjour",
+            "hallo",
+        }
+        action_keywords = {
+            "build",
+            "create",
+            "make",
+            "generate",
+            "scaffold",
+            "init",
+            "start",
+            "run",
+            "chay",
+            "tao",
+            "xay",
+        }
+        project_keywords = {
+            "project",
+            "app",
+            "cli",
+            "api",
+            "server",
+            "web",
+            "game",
+            "fastapi",
+            "react",
+            "next",
+            "nextjs",
+            "dotnet",
+            "c",
+            "csharp",
+            "python",
+            "node",
+            "todo",
+            "blog",
+        }
+
+        token_set = set(tokens)
+        if token_set & greetings and len(tokens) <= 3:
+            return "Chao! Toi co the tao hoac chay project. Hay noi ro yeu cau." 
+
+        if "help" in token_set or "trogiup" in token_set or "huongdan" in token_set:
+            if not (token_set & action_keywords) and not (token_set & project_keywords):
+                return "Toi co the tao project (vd: build a todo app) hoac chay project (run project <name>)."
+
+        if not (token_set & action_keywords) and not (token_set & project_keywords) and len(tokens) <= 5:
+            return "Toi chuyen tao/chay project. Hay noi ro yeu cau, vd: build a todo app."
+
+        return None
+
+    def _plan_chat_response(
+        self,
+        user_input: str,
+        response: str,
+        memory_context: str,
+        memory_ids: List[str],
+    ) -> Plan:
+        return Plan(
+            user_request=user_input,
+            project_name="",
+            project_root=self.workspace_root,
+            project_type="chat",
+            run_command=[],
+            run_mode="oneshot",
+            use_scaffold=False,
+            install_commands=[],
+            ignore_install_errors=False,
+            memory_context=memory_context,
+            memory_ids=memory_ids,
+            use_existing=True,
+            run_error="",
+            intent="chat",
+            response=response,
+            dependencies=[],
+            entrypoint="",
+            description="Chat response",
+        )
+
+    def _plan_existing_project(
+        self,
+        project_name: str,
+        memory_context: str,
+        memory_ids: List[str],
+    ) -> Plan:
+        project_root = os.path.join(self.workspace_root, project_name)
+        if not os.path.exists(project_root):
+            return Plan(
+                user_request=f"run project {project_name}",
+                project_name=project_name,
+                project_root=project_root,
+                project_type="existing_project",
+                run_command=[],
+                run_mode="oneshot",
+                use_scaffold=False,
+                install_commands=[],
+                ignore_install_errors=False,
+                memory_context=memory_context,
+                memory_ids=memory_ids,
+                use_existing=True,
+                run_error=f"Project not found: {project_root}",
+                dependencies=[],
+                entrypoint="",
+                description="Existing project run",
+            )
+
+        run_command, run_mode, entrypoint, install_commands, project_type = self._infer_existing_project(
+            project_root
+        )
+        return Plan(
+            user_request=f"run project {project_name}",
+            project_name=project_name,
+            project_root=project_root,
+            project_type=project_type,
+            run_command=run_command,
+            run_mode=run_mode,
+            use_scaffold=False,
+            install_commands=install_commands,
+            ignore_install_errors=False,
+            memory_context=memory_context,
+            memory_ids=memory_ids,
+            use_existing=True,
+            run_error="",
+            dependencies=[],
+            entrypoint=entrypoint,
+            description="Existing project run",
+        )
+
+    def _infer_existing_project(
+        self,
+        project_root: str,
+    ) -> Tuple[List[str], str, str, List[List[str]], str]:
+        package_json = os.path.join(project_root, "package.json")
+        backend_main = os.path.join(project_root, "backend", "main.py")
+        main_py = os.path.join(project_root, "main.py")
+        requirements = os.path.join(project_root, "requirements.txt")
+
+        csproj = ""
+        for name in os.listdir(project_root):
+            if name.lower().endswith(".csproj"):
+                csproj = os.path.join(project_root, name)
+                break
+
+        if os.path.exists(package_json):
+            return ["npm", "run", "dev"], "server", "package.json", [["npm", "install"]], "nextjs_app"
+
+        if csproj:
+            mode = "server" if "web" in os.path.basename(csproj).lower() else "oneshot"
+            project_type = "dotnet_webapi" if mode == "server" else "dotnet_console"
+            return ["dotnet", "run"], mode, os.path.basename(csproj), [["dotnet", "restore"]], project_type
+
+        if os.path.exists(backend_main):
+            install = [["python", "-m", "pip", "install", "-r", "requirements.txt"]] if os.path.exists(requirements) else []
+            return ["python", "backend/main.py"], "server", "backend/main.py", install, "fastapi_api"
+
+        if os.path.exists(main_py):
+            install = [["python", "-m", "pip", "install", "-r", "requirements.txt"]] if os.path.exists(requirements) else []
+            return ["python", "main.py"], "oneshot", "main.py", install, "python_cli"
+
+        return ["python", "main.py"], "oneshot", "main.py", [], "python_cli"
+
+    def _normalize_text(self, text: str) -> str:
+        return (
+            unicodedata.normalize("NFKD", text)
+            .encode("ascii", "ignore")
+            .decode("ascii")
+        )
 
     def _memory_context(self, user_input: str) -> Tuple[str, List[str]]:
         if not self.history_root:

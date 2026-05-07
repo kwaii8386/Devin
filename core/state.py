@@ -34,6 +34,10 @@ class Plan:
     ignore_install_errors: bool = False
     memory_context: str = ""
     memory_ids: List[str] = field(default_factory=list)
+    use_existing: bool = False
+    run_error: str = ""
+    intent: str = "build"
+    response: str = ""
     dependencies: List[str] = field(default_factory=list)
     entrypoint: str = ""
     description: str = ""
@@ -52,6 +56,10 @@ class Plan:
             "ignore_install_errors": self.ignore_install_errors,
             "memory_context": self.memory_context,
             "memory_ids": self.memory_ids,
+            "use_existing": self.use_existing,
+            "run_error": self.run_error,
+            "intent": self.intent,
+            "response": self.response,
             "dependencies": self.dependencies,
             "entrypoint": self.entrypoint,
             "description": self.description,
