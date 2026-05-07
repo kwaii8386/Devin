@@ -171,22 +171,23 @@ def _pick_history_entry(history_path: str, limit: int, picker_preference: str) -
 
 def main():
     parser = argparse.ArgumentParser(description="Devin-like autonomous dev system")
+    default_llm_host = os.environ.get("OLLAMA_HOST", "http://100.111.111.100:11434")
     parser.add_argument("--workspace", default="workspace", help="Workspace root")
     parser.add_argument("--request", default="", help="Single request to run and exit")
     parser.add_argument(
         "--llm",
-        default="auto",
+        default="on",
         choices=("auto", "on", "off"),
         help="Use Ollama for planning/building (auto/on/off)",
     )
     parser.add_argument(
         "--llm-model",
-        default="gemma4:latest",
+        default="gemma4:e4b",
         help="Ollama model name",
     )
     parser.add_argument(
         "--llm-host",
-        default="http://localhost:11434",
+        default=default_llm_host,
         help="Ollama host URL",
     )
     parser.add_argument(

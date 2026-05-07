@@ -27,10 +27,10 @@ class Orchestrator:
     def run(self, user_input: str, resumed_from: Optional[str] = None) -> Dict[str, Any]:
         self._last_response = ""
         plan = self.agents["planner"].run(user_input)
-        self._set_prefix(plan)
         spec = self._maybe_build_spec(plan)
         if spec:
             plan["spec"] = spec
+            self._apply_spec_to_plan(plan, spec)
             if spec.get("response"):
                 plan["response"] = spec.get("response")
             if spec.get("needs_clarification"):
@@ -49,6 +49,7 @@ class Orchestrator:
                     "result": result,
                     "self_heal_attempts": 0,
                 }
+        self._set_prefix(plan)
         if plan.get("intent") != "chat":
             self._emit_response(plan.get("response", ""))
         if plan.get("intent") == "chat":
@@ -200,6 +201,25 @@ class Orchestrator:
         if not spec_agent:
             return None
         return spec_agent.run(plan)
+
+    def _apply_spec_to_plan(self, plan: Dict[str, Any], spec: Dict[str, Any]) -> None:
+        if not isinstance(spec, dict):
+            return
+        if spec.get("project_type"):
+            plan["project_type"] = spec.get("project_type")
+        if spec.get("dependencies"):
+            plan["dependencies"] = spec.get("dependencies")
+        if spec.get("run_command"):
+            plan["run_command"] = spec.get("run_command")
+        if spec.get("entrypoint"):
+            plan["entrypoint"] = spec.get("entrypoint")
+        if spec.get("engine"):
+            plan["engine"] = spec.get("engine")
+
+        if not plan.get("install_commands") and plan.get("dependencies"):
+            plan["install_commands"] = [["python", "-m", "pip", "install", "-r", "requirements.txt"]]
+        if "ursina" in plan.get("dependencies", []):
+            plan["ignore_install_errors"] = False
 
     def _confirm_write(self, plan: Dict[str, Any], normalized: Dict[str, Any]) -> bool:
         if self.auto_approve:

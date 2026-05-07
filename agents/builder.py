@@ -15,27 +15,34 @@ class BuilderAgent:
     def run(self, plan, spec=None):
         project_type = plan.get("project_type", "python_cli")
         use_scaffold = bool(plan.get("use_scaffold", False))
+        engine = ""
+        if isinstance(spec, dict):
+            engine = spec.get("engine") or ""
+        if not engine:
+            engine = plan.get("engine") or ""
 
         if self.use_llm and spec is not None:
             llm_result = self._build_with_llm(plan, spec)
             if llm_result.get("files"):
-                return llm_result
+                return self._apply_spec(llm_result, spec)
 
         if project_type == "python_game":
-            return self._wrap_files(self._build_game_project())
+            if engine == "ursina":
+                return self._apply_spec(self._wrap_files(self._build_ursina_game()), spec)
+            return self._apply_spec(self._wrap_files(self._build_game_project()), spec)
         if project_type == "nextjs_app":
-            return self._build_nextjs(plan, use_scaffold)
+            return self._apply_spec(self._build_nextjs(plan, use_scaffold), spec)
         if project_type == "dotnet_console":
-            return self._build_dotnet_console(plan, use_scaffold)
+            return self._apply_spec(self._build_dotnet_console(plan, use_scaffold), spec)
         if project_type == "dotnet_webapi":
-            return self._build_dotnet_webapi(plan, use_scaffold)
+            return self._apply_spec(self._build_dotnet_webapi(plan, use_scaffold), spec)
 
         if project_type == "fastapi_react":
-            return self._wrap_files(self._build_fastapi(serve_frontend=True))
+            return self._apply_spec(self._wrap_files(self._build_fastapi(serve_frontend=True)), spec)
         if project_type == "fastapi_api":
-            return self._wrap_files(self._build_fastapi(serve_frontend=False))
+            return self._apply_spec(self._wrap_files(self._build_fastapi(serve_frontend=False)), spec)
 
-        return self._wrap_files(self._build_cli())
+        return self._apply_spec(self._wrap_files(self._build_cli()), spec)
 
     def _build_cli(self):
         return {
@@ -392,8 +399,230 @@ class BuilderAgent:
             ),
         }
 
+    def _build_ursina_game(self):
+        return {
+            "README.md": (
+                "# Voxel Sandbox MVP\n\n"
+                "Minimal voxel sandbox MVP built with Ursina.\n\n"
+                "## Controls\n\n"
+                "- WASD to move, Space to jump\n"
+                "- Left click: mine block\n"
+                "- Right click: place block\n"
+                "- F5: save world\n"
+                "- F9: load world\n\n"
+                "## Run\n\n"
+                "```\n"
+                "python main.py\n"
+                "```\n"
+            ),
+            "requirements.txt": "ursina\n",
+            "main.py": (
+                "from game.app import run\n\n"
+                "if __name__ == \"__main__\":\n"
+                "    run()\n"
+            ),
+            "game/__init__.py": "",
+            "game/config.py": (
+                "CHUNK_SIZE = 8\n"
+                "VIEW_DISTANCE = 2\n"
+                "GROUND_HEIGHT = 0\n"
+            ),
+            "game/blocks.py": (
+                "from ursina import Entity, color\n\n"
+                "BLOCK_COLORS = {\n"
+                "    'grass': color.lime,\n"
+                "    'stone': color.gray,\n"
+                "}\n\n"
+                "class Voxel(Entity):\n"
+                "    def __init__(self, position, block_type='grass'):\n"
+                "        super().__init__(\n"
+                "            model='cube',\n"
+                "            color=BLOCK_COLORS.get(block_type, color.white),\n"
+                "            position=position,\n"
+                "            collider='box',\n"
+                "        )\n"
+                "        self.block_type = block_type\n"
+            ),
+            "game/world.py": (
+                "from ursina import Vec3, destroy, mouse\n"
+                "from game.blocks import Voxel\n"
+                "from game.config import CHUNK_SIZE, VIEW_DISTANCE, GROUND_HEIGHT\n\n"
+                "class World:\n"
+                "    def __init__(self, chunk_size=CHUNK_SIZE, view_distance=VIEW_DISTANCE):\n"
+                "        self.chunk_size = chunk_size\n"
+                "        self.view_distance = view_distance\n"
+                "        self.blocks = {}\n"
+                "        self.entities = {}\n"
+                "        self.loaded_chunks = set()\n\n"
+                "    def update(self, player_pos):\n"
+                "        cx, cz = self._chunk_coords(player_pos)\n"
+                "        needed = set()\n"
+                "        for dx in range(-self.view_distance, self.view_distance + 1):\n"
+                "            for dz in range(-self.view_distance, self.view_distance + 1):\n"
+                "                needed.add((cx + dx, cz + dz))\n\n"
+                "        for chunk in needed - self.loaded_chunks:\n"
+                "            self._load_chunk(chunk)\n\n"
+                "        for chunk in list(self.loaded_chunks - needed):\n"
+                "            self._unload_chunk(chunk)\n\n"
+                "    def mine(self):\n"
+                "        target = mouse.hovered_entity\n"
+                "        if not target:\n"
+                "            return\n"
+                "        pos = self._vec_to_key(target.position)\n"
+                "        if pos in self.entities:\n"
+                "            destroy(self.entities[pos])\n"
+                "            del self.entities[pos]\n"
+                "        if pos in self.blocks:\n"
+                "            del self.blocks[pos]\n\n"
+                "    def place(self):\n"
+                "        target = mouse.hovered_entity\n"
+                "        if not target:\n"
+                "            return\n"
+                "        pos = self._vec_to_key(target.position + mouse.normal)\n"
+                "        if pos in self.entities:\n"
+                "            return\n"
+                "        self.blocks[pos] = 'grass'\n"
+                "        self.entities[pos] = Voxel(position=Vec3(*pos), block_type='grass')\n\n"
+                "    def load_from_blocks(self, blocks):\n"
+                "        self.blocks = blocks\n"
+                "        for entity in list(self.entities.values()):\n"
+                "            destroy(entity)\n"
+                "        self.entities = {}\n"
+                "        self.loaded_chunks = set()\n\n"
+                "    def _load_chunk(self, chunk):\n"
+                "        cx, cz = chunk\n"
+                "        start_x = cx * self.chunk_size\n"
+                "        start_z = cz * self.chunk_size\n"
+                "        for x in range(start_x, start_x + self.chunk_size):\n"
+                "            for z in range(start_z, start_z + self.chunk_size):\n"
+                "                pos = (x, GROUND_HEIGHT, z)\n"
+                "                if pos not in self.blocks:\n"
+                "                    self.blocks[pos] = 'grass'\n"
+                "                if pos not in self.entities:\n"
+                "                    self.entities[pos] = Voxel(position=Vec3(*pos), block_type=self.blocks[pos])\n"
+                "        self.loaded_chunks.add(chunk)\n\n"
+                "    def _unload_chunk(self, chunk):\n"
+                "        cx, cz = chunk\n"
+                "        start_x = cx * self.chunk_size\n"
+                "        start_z = cz * self.chunk_size\n"
+                "        for x in range(start_x, start_x + self.chunk_size):\n"
+                "            for z in range(start_z, start_z + self.chunk_size):\n"
+                "                pos = (x, GROUND_HEIGHT, z)\n"
+                "                if pos in self.entities:\n"
+                "                    destroy(self.entities[pos])\n"
+                "                    del self.entities[pos]\n"
+                "        if chunk in self.loaded_chunks:\n"
+                "            self.loaded_chunks.remove(chunk)\n\n"
+                "    def _chunk_coords(self, pos):\n"
+                "        x = int(round(pos.x))\n"
+                "        z = int(round(pos.z))\n"
+                "        return (x // self.chunk_size, z // self.chunk_size)\n\n"
+                "    def _vec_to_key(self, vec):\n"
+                "        return (int(round(vec.x)), int(round(vec.y)), int(round(vec.z)))\n"
+            ),
+            "game/player.py": (
+                "from ursina.prefabs.first_person_controller import FirstPersonController\n\n"
+                "def create_player():\n"
+                "    player = FirstPersonController()\n"
+                "    player.y = 3\n"
+                "    player.cursor.visible = True\n"
+                "    return player\n"
+            ),
+            "game/save.py": (
+                "import json\n"
+                "from pathlib import Path\n\n"
+                "DEFAULT_PATH = Path('world.json')\n\n"
+                "def save_world(world, path=DEFAULT_PATH):\n"
+                "    data = [{\"pos\": list(pos), \"type\": block} for pos, block in world.blocks.items()]\n"
+                "    path.write_text(json.dumps(data, indent=2), encoding='utf-8')\n\n"
+                "def load_world(path=DEFAULT_PATH):\n"
+                "    if not path.exists():\n"
+                "        return {}\n"
+                "    data = json.loads(path.read_text(encoding='utf-8'))\n"
+                "    blocks = {}\n"
+                "    for item in data:\n"
+                "        pos = tuple(item.get('pos', [0, 0, 0]))\n"
+                "        blocks[pos] = item.get('type', 'grass')\n"
+                "    return blocks\n"
+            ),
+            "game/ui.py": (
+                "from ursina import Text\n\n"
+                "class Hud:\n"
+                "    def __init__(self):\n"
+                "        self.label = Text(text='Loading...', position=(-0.85, 0.45), scale=1.2)\n\n"
+                "    def update(self, world):\n"
+                "        self.label.text = f'Blocks: {len(world.blocks)} | Chunks: {len(world.loaded_chunks)}'\n"
+            ),
+            "game/app.py": (
+                "from ursina import Ursina, window\n"
+                "from game.world import World\n"
+                "from game.player import create_player\n"
+                "from game.save import save_world, load_world\n"
+                "from game.ui import Hud\n\n"
+                "def run():\n"
+                "    app = Ursina()\n"
+                "    window.title = 'Voxel Sandbox MVP'\n\n"
+                "    world = World()\n"
+                "    player = create_player()\n"
+                "    hud = Hud()\n\n"
+                "    blocks = load_world()\n"
+                "    if blocks:\n"
+                "        world.load_from_blocks(blocks)\n\n"
+                "    def update():\n"
+                "        world.update(player.position)\n"
+                "        hud.update(world)\n\n"
+                "    def input(key):\n"
+                "        if key == 'left mouse down':\n"
+                "            world.mine()\n"
+                "        if key == 'right mouse down':\n"
+                "            world.place()\n"
+                "        if key == 'f5':\n"
+                "            save_world(world)\n"
+                "        if key == 'f9':\n"
+                "            world.load_from_blocks(load_world())\n\n"
+                "    app.run()\n"
+            ),
+        }
+
+    def _apply_spec(self, build: dict, spec: dict):
+        if not isinstance(build, dict):
+            return build
+        files = build.get("files") if "files" in build else build
+        if not isinstance(files, dict):
+            return build
+
+        if isinstance(spec, dict):
+            required = spec.get("file_structure") if isinstance(spec.get("file_structure"), list) else []
+            scaffolded = bool(build.get("scaffold"))
+            if not scaffolded:
+                for path in required:
+                    if path not in files:
+                        if path.endswith("README.md"):
+                            files[path] = "# Project\n"
+                        else:
+                            files[path] = ""
+
+            deps = spec.get("dependencies") if isinstance(spec.get("dependencies"), list) else []
+            project_type = spec.get("project_type") if isinstance(spec.get("project_type"), str) else ""
+            if deps and project_type not in ("dotnet_console", "dotnet_webapi", "nextjs_app"):
+                files["requirements.txt"] = self._merge_requirements(files.get("requirements.txt", ""), deps)
+
+        if "files" in build:
+            build["files"] = files
+            return build
+        return {"files": files}
+
+    def _merge_requirements(self, content: str, deps: list) -> str:
+        lines = [line.strip() for line in content.splitlines() if line.strip()]
+        existing = set(lines)
+        for dep in deps:
+            if dep and dep not in existing:
+                lines.append(dep)
+                existing.add(dep)
+        return "\n".join(lines) + "\n"
+
     def _build_nextjs(self, plan, use_scaffold: bool):
-        project_root = plan.get("project_root", "")
+        project_name = plan.get("project_name", "nextjs-app")
         if use_scaffold:
             return {
                 "scaffold": [
@@ -401,7 +630,7 @@ class BuilderAgent:
                         "npx",
                         "--yes",
                         "create-next-app@latest",
-                        project_root,
+                        project_name,
                         "--typescript",
                         "--eslint",
                         "--app",
@@ -467,11 +696,10 @@ class BuilderAgent:
         return self._wrap_files(files)
 
     def _build_dotnet_console(self, plan, use_scaffold: bool):
-        project_root = plan.get("project_root", "")
         project_name = plan.get("project_name", "DotnetApp")
         if use_scaffold:
             return {
-                "scaffold": [["dotnet", "new", "console", "-o", project_root]],
+                "scaffold": [["dotnet", "new", "console", "-o", project_name]],
                 "files": {
                     "README.md": "# .NET Console App\n\nGenerated with dotnet new.\n",
                 },
@@ -496,11 +724,10 @@ class BuilderAgent:
         return self._wrap_files(files)
 
     def _build_dotnet_webapi(self, plan, use_scaffold: bool):
-        project_root = plan.get("project_root", "")
         project_name = plan.get("project_name", "DotnetWebApi")
         if use_scaffold:
             return {
-                "scaffold": [["dotnet", "new", "webapi", "-o", project_root]],
+                "scaffold": [["dotnet", "new", "webapi", "-o", project_name]],
                 "files": {
                     "README.md": "# ASP.NET Core API\n\nGenerated with dotnet new.\n",
                 },

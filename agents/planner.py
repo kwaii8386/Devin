@@ -31,29 +31,69 @@ class PlannerAgent:
         text = user_input.lower()
         text_norm = self._normalize_text(text)
         memory_context, memory_ids = self._memory_context(user_input)
-        run_request = self._detect_run_request(text_norm)
-        small_talk = self._detect_small_talk(text_norm)
         llm_plan = self._plan_with_llm(user_input, memory_context) if self.use_llm else None
+        intent = self._extract_llm_intent(llm_plan)
         llm_response = self._extract_llm_response(llm_plan)
+        llm_unavailable = self.use_llm and not llm_plan
 
-        if run_request:
-            plan = self._plan_existing_project(
-                run_request,
+        if not intent:
+            if llm_unavailable:
+                response = (
+                    "Khong nhan duoc phan loai intent tu LLM. "
+                    "Hay kiem tra Ollama/--llm-host (vi du: --llm on --llm-host http://localhost:11434)."
+                )
+            else:
+                response = llm_response or "Yeu cau chua ro. Hay noi ro muon chat/build/run."
+            plan = self._plan_chat_response(
+                user_input,
+                response,
                 memory_context,
                 memory_ids,
             )
             return plan.to_dict()
 
-        if small_talk:
+        if intent in ("chat", "clarify"):
+            response = llm_response or self._default_help_response()
             plan = self._plan_chat_response(
                 user_input,
-                small_talk,
+                response,
                 memory_context,
                 memory_ids,
             )
+            return plan.to_dict()
+
+        if intent == "run":
+            target_project = self._extract_target_project(llm_plan)
+            if not target_project:
+                response = llm_response or "Ban muon chay project nao? Vi du: run project <ten>."
+                plan = self._plan_chat_response(
+                    user_input,
+                    response,
+                    memory_context,
+                    memory_ids,
+                )
+                return plan.to_dict()
+            plan = self._plan_existing_project(
+                target_project,
+                memory_context,
+                memory_ids,
+            )
+            if llm_response:
+                plan.response = llm_response
+            plan.intent = "run"
             return plan.to_dict()
 
         project_type = self._pick_project_type(text_norm, llm_plan)
+        if not project_type:
+            response = llm_response or "Ban muon tao project loai gi? Hay cho biet ngon ngu/nen tang."
+            plan = self._plan_chat_response(
+                user_input,
+                response,
+                memory_context,
+                memory_ids,
+            )
+            plan.intent = "clarify"
+            return plan.to_dict()
         project_name = self._pick_project_name(text_norm, project_type, llm_plan)
         project_root = os.path.join(self.workspace_root, project_name)
         project_root = self._ensure_unique_root(project_root)
@@ -100,20 +140,7 @@ class PlannerAgent:
             value = str(llm_plan.get("project_type", "")).strip()
             if value in allowed:
                 return value
-
-        if any(keyword in text for keyword in ("game", "snake", "flappy", "shooter", "maze", "tower")):
-            return "python_game"
-        if "next" in text or "nextjs" in text:
-            return "nextjs_app"
-        if "fastapi" in text and "react" in text:
-            return "fastapi_react"
-        if "fastapi" in text:
-            return "fastapi_api"
-        if "c#" in text or "dotnet" in text or ".net" in text:
-            if "api" in text or "web" in text:
-                return "dotnet_webapi"
-            return "dotnet_console"
-        return "python_cli"
+        return ""
 
     def _pick_project_name(
         self,
@@ -125,28 +152,7 @@ class PlannerAgent:
             value = str(llm_plan.get("project_name", "")).strip()
             if value:
                 return self._slugify(value)
-
-        keywords = re.findall(r"[a-z0-9]+", text)
-        if "todo" in keywords:
-            base = "todo_app"
-        elif "blog" in keywords:
-            base = "blog_app"
-        elif project_type == "fastapi_react":
-            base = "fastapi_react_app"
-        elif project_type == "fastapi_api":
-            base = "fastapi_api"
-        elif project_type == "python_game":
-            base = "game_project"
-        elif project_type == "nextjs_app":
-            base = "nextjs_app"
-        elif project_type == "dotnet_console":
-            base = "dotnet_console_app"
-        elif project_type == "dotnet_webapi":
-            base = "dotnet_webapi"
-        else:
-            base = "generated_project"
-
-        return self._slugify(base)
+        return "generated_project"
 
     def _infer_run(self, project_type: str):
         if project_type in ("fastapi_react", "fastapi_api"):
@@ -239,10 +245,16 @@ class PlannerAgent:
         if memory_context:
             memory_text = f"\nRelated history:\n{memory_context}\n"
         prompt = (
-            "Return JSON only. Keys: project_type, project_name, use_scaffold, response. "
+            "Return JSON only. Keys: intent, response, project_type, project_name, use_scaffold, "
+            "target_project. intent must be one of: chat, build, run, clarify. "
+            "Use intent=build when the user asks to write/build/create/implement a program, app, "
+            "script, API, or game (including: viet, tao, xay dung, lap trinh, chuong trinh). "
+            "If intent=run, set target_project to the project name mentioned by the user. "
+            "If user greets or asks what you can do, intent=chat. "
+            "If unclear, intent=clarify and ask for the missing info in response. "
+            "Response must be non-empty. "
             "Allowed project_type: python_cli, python_game, fastapi_api, fastapi_react, nextjs_app, "
-            "dotnet_console, dotnet_webapi. "
-            "use_scaffold must be one of: on, off, auto. "
+            "dotnet_console, dotnet_webapi. use_scaffold must be one of: on, off, auto. "
             f"User request: {user_input}"
             f"{memory_text}"
         )
@@ -257,80 +269,26 @@ class PlannerAgent:
             return value.strip()
         return ""
 
-    def _detect_run_request(self, text: str) -> Optional[str]:
-        patterns = [
-            r"\brun\s+(?:project|app)\s+([a-z0-9_-]+)",
-            r"\bchay\s+(?:project|du\s*an|app)\s+([a-z0-9_-]+)",
-        ]
-        for pattern in patterns:
-            match = re.search(pattern, text)
-            if match:
-                return match.group(1)
-        return None
+    def _extract_llm_intent(self, llm_plan: Optional[Dict[str, object]]) -> str:
+        if not llm_plan:
+            return ""
+        value = llm_plan.get("intent")
+        if isinstance(value, str):
+            intent = value.strip().lower()
+            if intent in ("chat", "build", "run", "clarify"):
+                return intent
+        return ""
 
-    def _detect_small_talk(self, text: str) -> Optional[str]:
-        tokens = re.findall(r"[a-z0-9]+", text)
-        if not tokens:
-            return None
+    def _extract_target_project(self, llm_plan: Optional[Dict[str, object]]) -> str:
+        if not llm_plan:
+            return ""
+        raw = llm_plan.get("target_project") or llm_plan.get("project_name")
+        if isinstance(raw, str) and raw.strip():
+            return self._slugify(raw)
+        return ""
 
-        greetings = {
-            "hello",
-            "hi",
-            "hey",
-            "yo",
-            "sup",
-            "xin",
-            "chao",
-            "hola",
-            "bonjour",
-            "hallo",
-        }
-        action_keywords = {
-            "build",
-            "create",
-            "make",
-            "generate",
-            "scaffold",
-            "init",
-            "start",
-            "run",
-            "chay",
-            "tao",
-            "xay",
-        }
-        project_keywords = {
-            "project",
-            "app",
-            "cli",
-            "api",
-            "server",
-            "web",
-            "game",
-            "fastapi",
-            "react",
-            "next",
-            "nextjs",
-            "dotnet",
-            "c",
-            "csharp",
-            "python",
-            "node",
-            "todo",
-            "blog",
-        }
-
-        token_set = set(tokens)
-        if token_set & greetings and len(tokens) <= 3:
-            return "Chao! Toi co the tao hoac chay project. Hay noi ro yeu cau." 
-
-        if "help" in token_set or "trogiup" in token_set or "huongdan" in token_set:
-            if not (token_set & action_keywords) and not (token_set & project_keywords):
-                return "Toi co the tao project (vd: build a todo app) hoac chay project (run project <name>)."
-
-        if not (token_set & action_keywords) and not (token_set & project_keywords) and len(tokens) <= 5:
-            return "Toi chuyen tao/chay project. Hay noi ro yeu cau, vd: build a todo app."
-
-        return None
+    def _default_help_response(self) -> str:
+        return "Toi co the tao project (vd: build a todo app) hoac chay project (run project <name>)."
 
     def _plan_chat_response(
         self,

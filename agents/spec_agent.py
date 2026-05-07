@@ -43,13 +43,46 @@ class SpecAgent:
         features = self._extract_features(request)
         engine = self._choose_engine(request, spec.get("engine"))
 
+        file_structure = self._as_list(spec.get("file_structure"))
+        project_type = self._as_text(spec.get("project_type")) or plan.get("project_type", "")
+        if engine in ("ursina", "pygame"):
+            project_type = "python_game"
+        project_name = self._as_text(plan.get("project_name")) or "app"
+        if not file_structure:
+            if project_type == "python_game" and engine == "ursina":
+                file_structure = [
+                    "README.md",
+                    "requirements.txt",
+                    "main.py",
+                    "game/__init__.py",
+                    "game/config.py",
+                    "game/blocks.py",
+                    "game/player.py",
+                    "game/world.py",
+                    "game/save.py",
+                    "game/ui.py",
+                ]
+            elif project_type == "python_game":
+                file_structure = ["README.md", "requirements.txt", "main.py"]
+            elif project_type in ("fastapi_api", "fastapi_react"):
+                file_structure = ["README.md", "requirements.txt", "backend/main.py"]
+            elif project_type in ("dotnet_console", "dotnet_webapi"):
+                file_structure = [
+                    "README.md",
+                    f"{project_name}.csproj",
+                    "Program.cs",
+                ]
+            elif project_type == "nextjs_app":
+                file_structure = ["README.md"]
+            else:
+                file_structure = ["README.md", "requirements.txt", "main.py"]
+
         spec_out = {
             "summary": self._as_text(spec.get("summary")) or self._default_summary(request),
             "engine": engine,
             "features": self._as_list(spec.get("features")) or features,
             "requirements": self._as_list(spec.get("requirements")) or features,
-            "file_structure": self._as_list(spec.get("file_structure"))
-            or ["README.md", "requirements.txt", "main.py"],
+            "file_structure": file_structure,
             "entrypoint": self._as_text(spec.get("entrypoint")) or plan.get("entrypoint", "main.py"),
             "run_command": spec.get("run_command") if isinstance(spec.get("run_command"), list) else plan.get("run_command", []),
             "dependencies": self._as_list(spec.get("dependencies"))
@@ -58,8 +91,12 @@ class SpecAgent:
             "questions": self._as_list(spec.get("questions")),
             "response": self._as_text(spec.get("response")),
             "complexity_score": self._as_int(spec.get("complexity_score")),
-            "project_type": self._as_text(spec.get("project_type")) or plan.get("project_type", ""),
+            "project_type": project_type,
         }
+
+        if engine in ("ursina", "pygame"):
+            spec_out["project_type"] = "python_game"
+            spec_out["file_structure"] = self._game_structure(spec_out["file_structure"])
 
         spec_out = self._apply_complexity_rules(spec_out, request)
         return spec_out
@@ -152,6 +189,20 @@ class SpecAgent:
             "Rang buoc ve thoi gian/chi phi/tai nguyen?",
             "Uu tien phan nao truoc (features, hieu nang, giao dien)?",
         ]
+
+    def _game_structure(self, base: List[str]) -> List[str]:
+        structure = list(base)
+        for path in (
+            "game/__init__.py",
+            "game/app.py",
+            "game/world.py",
+            "game/player.py",
+            "game/chunk.py",
+            "game/storage.py",
+        ):
+            if path not in structure:
+                structure.append(path)
+        return structure
 
     def _default_summary(self, request: str) -> str:
         text = request.strip().replace("\n", " ")
